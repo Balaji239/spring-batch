@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/test
+    username: postgres
+    password: 12345
+
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+  batch:
+    job:
+      enabled: false # disable running of job at app startup
