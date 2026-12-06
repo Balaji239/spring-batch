@@ -1,13 +1,15 @@
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/test
+    url: jdbc:postgresql://localhost:5432/batch_db
     username: postgres
-    password: 12345
+    password: password
 
   jpa:
     hibernate:
       ddl-auto: create-drop
 
   batch:
+    jdbc:
+      initialize-schema: always
     job:
       enabled: false # disable running of job at app startup
