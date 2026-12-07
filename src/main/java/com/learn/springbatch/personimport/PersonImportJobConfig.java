@@ -1,8 +1,5 @@
-package com.learn.springbatch.config;
+package com.learn.springbatch.personimport;
 
-import com.learn.springbatch.entity.Person;
-import com.learn.springbatch.processor.PersonProcessor;
-import com.learn.springbatch.repository.PersonRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
@@ -23,7 +20,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 @Configuration
 @RequiredArgsConstructor
-public class SpringBatchConfig {
+public class PersonImportJobConfig {
 
     private final PersonRepository personRepository;
 
@@ -68,7 +65,7 @@ public class SpringBatchConfig {
         return writer;
     }
 
-    @Bean
+    @Bean("importPersonDataJob")
     public Job job(JobRepository jobRepository, Step step) {
         return new JobBuilder("import-persons", jobRepository)
                 .start(step)

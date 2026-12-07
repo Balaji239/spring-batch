@@ -1,6 +1,5 @@
-package com.learn.springbatch.repository;
+package com.learn.springbatch.personimport;
 
-import com.learn.springbatch.entity.Person;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface PersonRepository extends JpaRepository<Person, Long> {

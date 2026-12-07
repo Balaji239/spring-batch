@@ -1,0 +1,98 @@
+package com.learn.springbatch.orderreport;
+
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.batch.core.configuration.annotation.StepScope;
+import org.springframework.batch.core.job.Job;
+import org.springframework.batch.core.job.builder.JobBuilder;
+import org.springframework.batch.core.repository.JobRepository;
+import org.springframework.batch.core.step.Step;
+import org.springframework.batch.core.step.builder.StepBuilder;
+import org.springframework.batch.infrastructure.item.ItemProcessor;
+import org.springframework.batch.infrastructure.item.database.JdbcPagingItemReader;
+import org.springframework.batch.infrastructure.item.database.Order;
+import org.springframework.batch.infrastructure.item.database.builder.JdbcPagingItemReaderBuilder;
+import org.springframework.batch.infrastructure.item.file.FlatFileItemWriter;
+import org.springframework.batch.infrastructure.item.file.builder.FlatFileItemWriterBuilder;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.io.FileSystemResource;
+
+import javax.sql.DataSource;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.Map;
+
+@Configuration
+@Slf4j
+public class OrderReportJobConfig {
+
+    @Bean
+    @StepScope
+    JdbcPagingItemReader<OrderRecord> orderReader(DataSource dataSource,
+                                                  @Value("#{jobParameters['reportDate']}") String reportDate) throws Exception {
+
+        return new JdbcPagingItemReaderBuilder<OrderRecord>()
+                .name("orderReader")
+                .dataSource(dataSource)
+                .selectClause("SELECT id, order_number, customer_name, order_date, status, quantity, unit_price")
+                .fromClause("FROM orders")
+                .whereClause("WHERE order_date = :reportDate AND reported = FALSE")
+                .parameterValues(Map.of("reportDate", LocalDate.parse(reportDate)))
+                .sortKeys(Map.of("id", Order.ASCENDING))
+                .pageSize(10)
+                .rowMapper((rs, rowNum) -> new OrderRecord(
+                        rs.getLong("id"),
+                        rs.getString("order_number"),
+                        rs.getString("customer_name"),
+                        rs.getObject("order_date", LocalDate.class),
+                        rs.getString("status"),
+                        rs.getObject("quantity", Integer.class),
+                        rs.getBigDecimal("unit_price")))
+                .build();
+    }
+
+    @Bean
+    ItemProcessor<OrderRecord, ReportRow> reportProcessor() {
+        return order -> {
+            if("CANCELLED".equals(order.status())) {
+                return null;    // null filters the item out
+            }
+            BigDecimal lineTotal = order.unitPrice().multiply(BigDecimal.valueOf(order.quantity()));
+            return new ReportRow(order.orderNumber(), order.customerName(), order.orderDate(),
+                    order.quantity(), order.unitPrice(), lineTotal);
+        };
+    }
+
+    @Bean
+    @StepScope
+    FlatFileItemWriter<ReportRow> reportWriter(@Value("#{jobParameters['reportDate']}") String reportDate) {
+        return new FlatFileItemWriterBuilder<ReportRow>()
+                .name("reportWriter")
+                .resource(new FileSystemResource("outputs/order" + "-" + reportDate + ".csv"))
+                .headerCallback(w -> w.write("order_number,customer,order_date,quantity,unit_price,line_total"))
+                .delimited().delimiter(",")
+                .fieldExtractor(r -> new Object[]{r.orderNumber(), r.customerName(), r.orderDate(),
+                        r.quantity(), r.unitPrice(), r.lineTotal()})
+                .build();
+    }
+
+    @Bean
+    Step orderReportStep(JobRepository jobRepository, JdbcPagingItemReader<OrderRecord> orderReader,
+                         ItemProcessor<OrderRecord, ReportRow> reportProcessor,
+                         FlatFileItemWriter<ReportRow> reportWriter) {
+        return new StepBuilder("orderReportStep", jobRepository)
+                .<OrderRecord, ReportRow>chunk(10)
+                .reader(orderReader)
+                .processor(reportProcessor)
+                .writer(reportWriter)
+                .build();
+    }
+
+    @Bean("orderReportJob")
+    Job orderReportJob(JobRepository jobRepository, Step orderReportStep) {
+        return new JobBuilder("orderReportJob", jobRepository)
+                .start(orderReportStep)
+                .build();
+    }
+}

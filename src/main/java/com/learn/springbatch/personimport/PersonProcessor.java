@@ -1,6 +1,5 @@
-package com.learn.springbatch.processor;
+package com.learn.springbatch.personimport;
 
-import com.learn.springbatch.entity.Person;
 import org.jspecify.annotations.Nullable;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 
