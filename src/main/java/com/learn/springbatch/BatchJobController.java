@@ -46,7 +46,7 @@ public class BatchJobController {
     }
 
     @PostMapping("/orderReport/start")
-    public ResponseEntity<Object> startOrderReport(@RequestParam String reportDate) {
+    public ResponseEntity<Object> startOrderReport(@RequestParam String reportDate, @RequestParam String runId) {
         try {
             LocalDate.parse(reportDate);
         }
@@ -55,6 +55,7 @@ public class BatchJobController {
         }
         JobParameters params = new JobParametersBuilder()
                 .addString("reportDate", reportDate)
+                .addString("run", runId)
                 .toJobParameters();
         return launch(orderReportJob, params);
     }

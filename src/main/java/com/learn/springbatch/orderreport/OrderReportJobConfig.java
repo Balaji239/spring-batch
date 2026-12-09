@@ -7,6 +7,8 @@ import org.springframework.batch.core.job.builder.JobBuilder;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
+import org.springframework.batch.core.step.skip.LimitCheckingExceptionHierarchySkipPolicy;
+import org.springframework.batch.core.step.skip.SkipPolicy;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.batch.infrastructure.item.database.JdbcPagingItemReader;
 import org.springframework.batch.infrastructure.item.database.Order;
@@ -17,11 +19,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.retry.RetryPolicy;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.Map;
+import java.util.Set;
 
 @Configuration
 @Slf4j
@@ -53,11 +58,16 @@ public class OrderReportJobConfig {
     }
 
     @Bean
-    ItemProcessor<OrderRecord, ReportRow> reportProcessor() {
+    ItemProcessor<OrderRecord, ReportRow> reportProcessor(CreditCheckService creditCheckService) {
         return order -> {
             if("CANCELLED".equals(order.status())) {
                 return null;    // null filters the item out
             }
+            if (order.quantity() == null || order.quantity() <= 0 || order.unitPrice() == null) {
+                throw new InvalidOrderException("Bad order " + order.orderNumber()
+                        + ": quantity=" + order.quantity() + ", unitPrice=" + order.unitPrice());
+            }
+            creditCheckService.check(order.orderNumber());
             BigDecimal lineTotal = order.unitPrice().multiply(BigDecimal.valueOf(order.quantity()));
             return new ReportRow(order.orderNumber(), order.customerName(), order.orderDate(),
                     order.quantity(), order.unitPrice(), lineTotal);
@@ -80,12 +90,27 @@ public class OrderReportJobConfig {
     @Bean
     Step orderReportStep(JobRepository jobRepository, JdbcPagingItemReader<OrderRecord> orderReader,
                          ItemProcessor<OrderRecord, ReportRow> reportProcessor,
-                         FlatFileItemWriter<ReportRow> reportWriter) {
+                         FlatFileItemWriter<ReportRow> reportWriter,
+                         OrderSkipListener orderSkipListener) {
+
+        RetryPolicy retryPolicy = RetryPolicy.builder()
+                .maxRetries(3)
+                .delay(Duration.ofMillis(500))
+                .includes(TransientLookupException.class)
+                .build();
+
+        SkipPolicy skipPolicy = new LimitCheckingExceptionHierarchySkipPolicy(
+                                Set.of(InvalidOrderException.class), 5);
+
         return new StepBuilder("orderReportStep", jobRepository)
                 .<OrderRecord, ReportRow>chunk(10)
                 .reader(orderReader)
                 .processor(reportProcessor)
                 .writer(reportWriter)
+                .faultTolerant()
+                .retryPolicy(retryPolicy)
+                .skipPolicy(skipPolicy)
+                .listener(orderSkipListener)
                 .build();
     }
 
