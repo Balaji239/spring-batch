@@ -6,6 +6,7 @@ import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
+import org.springframework.batch.core.step.StepExecution;
 import org.springframework.batch.core.step.builder.StepBuilder;
 import org.springframework.batch.core.step.skip.LimitCheckingExceptionHierarchySkipPolicy;
 import org.springframework.batch.core.step.skip.SkipPolicy;
@@ -95,7 +96,8 @@ public class OrderReportJobConfig {
     Step orderReportStep(JobRepository jobRepository, JdbcPagingItemReader<OrderRecord> orderReader,
                          ItemProcessor<OrderRecord, ReportRow> reportProcessor,
                          FlatFileItemWriter<ReportRow> reportWriter,
-                         OrderSkipListener orderSkipListener) {
+                         OrderSkipListener orderSkipListener,
+                         SkipAwareStepListener skipAwareStepListener) {
 
         RetryPolicy retryPolicy = RetryPolicy.builder()
                 .maxRetries(3)
@@ -115,14 +117,35 @@ public class OrderReportJobConfig {
                 .retryPolicy(retryPolicy)
                 .skipPolicy(skipPolicy)
                 .listener(orderSkipListener)
+                .listener(skipAwareStepListener)
+                .build();
+    }
+
+    @Bean
+    Step skipNoticeStep(JobRepository jobRepository) {
+        return new StepBuilder("skipNoticeStep", jobRepository)
+                .tasklet(((contribution, chunkContext) -> {
+                    long skipped = contribution.getStepExecution().getJobExecution().getStepExecutions()
+                                               .stream()
+                                               .filter(s -> s.getStepName().equals("orderReportStep"))
+                                               .mapToLong(StepExecution::getSkipCount)
+                                               .sum();
+                    log.warn("Report finished with {} skipped orders. They stay unreported and need a manual fix.", skipped);
+                    return RepeatStatus.FINISHED;
+                }))
                 .build();
     }
 
     @Bean("orderReportJob")
-    Job orderReportJob(JobRepository jobRepository, Step orderReportStep, Step markReportedStep) {
+    Job orderReportJob(JobRepository jobRepository, Step orderReportStep, Step markReportedStep,
+                       JobSummaryListener summaryListener, Step skipNoticeStep) {
         return new JobBuilder("orderReportJob", jobRepository)
-                .start(orderReportStep)
-                .next(markReportedStep)
+                .listener(summaryListener)
+                .start(orderReportStep).on("FAILED").fail()
+                .from(orderReportStep).on("COMPLETED_WITH_SKIPS").to(skipNoticeStep)
+                .from(orderReportStep).on("*").to(markReportedStep)
+                .from(skipNoticeStep).on("*").to(markReportedStep)
+                .end()
                 .build();
     }
 
@@ -153,4 +176,6 @@ public class OrderReportJobConfig {
                 .transactionManager(transactionManager)
                 .build();
     }
+
+
 }
