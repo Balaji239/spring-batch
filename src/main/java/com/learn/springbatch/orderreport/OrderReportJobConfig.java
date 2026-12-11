@@ -9,17 +9,21 @@ import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.builder.StepBuilder;
 import org.springframework.batch.core.step.skip.LimitCheckingExceptionHierarchySkipPolicy;
 import org.springframework.batch.core.step.skip.SkipPolicy;
+import org.springframework.batch.core.step.tasklet.Tasklet;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.batch.infrastructure.item.database.JdbcPagingItemReader;
 import org.springframework.batch.infrastructure.item.database.Order;
 import org.springframework.batch.infrastructure.item.database.builder.JdbcPagingItemReaderBuilder;
 import org.springframework.batch.infrastructure.item.file.FlatFileItemWriter;
 import org.springframework.batch.infrastructure.item.file.builder.FlatFileItemWriterBuilder;
+import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.retry.RetryPolicy;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -115,9 +119,38 @@ public class OrderReportJobConfig {
     }
 
     @Bean("orderReportJob")
-    Job orderReportJob(JobRepository jobRepository, Step orderReportStep) {
+    Job orderReportJob(JobRepository jobRepository, Step orderReportStep, Step markReportedStep) {
         return new JobBuilder("orderReportJob", jobRepository)
                 .start(orderReportStep)
+                .next(markReportedStep)
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    Tasklet markReportedTasklet(JdbcTemplate jdbcTemplate,
+                                @Value("#{jobParameters['reportDate']}")String reportDate) {
+
+        return((contribution, chunkContext) -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE orders SET reported = TRUE
+                    WHERE order_date = ? AND reported = FALSE
+                    AND status <> 'CANCELLED'
+                    AND quantity > 0 AND unit_price IS NOT NULL
+                    """, LocalDate.parse(reportDate));
+            log.info("Marked {} records as reported for {}", updated, reportDate);
+            contribution.incrementWriteCount(updated);
+            return RepeatStatus.FINISHED;
+        });
+    }
+
+    @Bean
+    Step markReportedStep(JobRepository jobRepository,
+                          PlatformTransactionManager transactionManager,
+                          Tasklet markReportedTasklet) {
+        return new StepBuilder("markReportedStep", jobRepository)
+                .tasklet(markReportedTasklet)
+                .transactionManager(transactionManager)
                 .build();
     }
 }
