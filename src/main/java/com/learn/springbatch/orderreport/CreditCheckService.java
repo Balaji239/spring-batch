@@ -13,10 +13,21 @@ class CreditCheckService {
 
     private final Map<String, AtomicInteger> calls = new ConcurrentHashMap<>();
 
+    //void check(String orderNumber) {
+    //    int attempt = calls.computeIfAbsent(orderNumber, k -> new AtomicInteger()).incrementAndGet();
+    //    log.info("Credit check for {} (call {})", orderNumber, attempt);
+    //    if (orderNumber.endsWith("0003") && attempt <= 2) {
+    //        throw new TransientLookupException("Credit service unavailable for " + orderNumber);
+    //    }
+    //}
+
     void check(String orderNumber) {
+        if (!orderNumber.endsWith("-0003")) {
+            return;
+        }
         int attempt = calls.computeIfAbsent(orderNumber, k -> new AtomicInteger()).incrementAndGet();
         log.info("Credit check for {} (call {})", orderNumber, attempt);
-        if (orderNumber.endsWith("0003") && attempt <= 2) {
+        if (attempt <= 2) {
             throw new TransientLookupException("Credit service unavailable for " + orderNumber);
         }
     }

@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
+import org.springframework.batch.core.partition.Partitioner;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.Step;
 import org.springframework.batch.core.step.StepExecution;
@@ -23,6 +24,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.retry.RetryPolicy;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -40,17 +42,20 @@ public class OrderReportJobConfig {
     @Bean
     @StepScope
     JdbcPagingItemReader<OrderRecord> orderReader(DataSource dataSource,
-                                                  @Value("#{jobParameters['reportDate']}") String reportDate) throws Exception {
+                                                  @Value("#{jobParameters['reportDate']}") String reportDate,
+                                                  @Value("#{stepExecutionContext['minId']}") Long minId,
+                                                  @Value("#{stepExecutionContext['maxId']}") Long maxId) throws Exception {
 
         return new JdbcPagingItemReaderBuilder<OrderRecord>()
                 .name("orderReader")
                 .dataSource(dataSource)
                 .selectClause("SELECT id, order_number, customer_name, order_date, status, quantity, unit_price")
                 .fromClause("FROM orders")
-                .whereClause("WHERE order_date = :reportDate AND reported = FALSE")
-                .parameterValues(Map.of("reportDate", LocalDate.parse(reportDate)))
+                .whereClause("WHERE order_date = :reportDate AND reported = FALSE AND id BETWEEN :minId AND :maxId")
+                .parameterValues(Map.of("reportDate", LocalDate.parse(reportDate),
+                                        "minId", minId, "maxId", maxId))
                 .sortKeys(Map.of("id", Order.ASCENDING))
-                .pageSize(10)
+                .pageSize(1000)
                 .rowMapper((rs, rowNum) -> new OrderRecord(
                         rs.getLong("id"),
                         rs.getString("order_number"),
@@ -81,10 +86,11 @@ public class OrderReportJobConfig {
 
     @Bean
     @StepScope
-    FlatFileItemWriter<ReportRow> reportWriter(@Value("#{jobParameters['reportDate']}") String reportDate) {
+    FlatFileItemWriter<ReportRow> reportWriter(@Value("#{jobParameters['reportDate']}") String reportDate,
+                                               @Value("#{stepExecutionContext['partition']}") Integer partition) {
         return new FlatFileItemWriterBuilder<ReportRow>()
                 .name("reportWriter")
-                .resource(new FileSystemResource("outputs/order" + "-" + reportDate + ".csv"))
+                .resource(new FileSystemResource("output/order" + "-" + reportDate + "-part" + partition + ".csv"))
                 .headerCallback(w -> w.write("order_number,customer,order_date,quantity,unit_price,line_total"))
                 .delimited().delimiter(",")
                 .fieldExtractor(r -> new Object[]{r.orderNumber(), r.customerName(), r.orderDate(),
@@ -93,11 +99,10 @@ public class OrderReportJobConfig {
     }
 
     @Bean
-    Step orderReportStep(JobRepository jobRepository, JdbcPagingItemReader<OrderRecord> orderReader,
+    Step orderReportWorkerStep(JobRepository jobRepository, JdbcPagingItemReader<OrderRecord> orderReader,
                          ItemProcessor<OrderRecord, ReportRow> reportProcessor,
                          FlatFileItemWriter<ReportRow> reportWriter,
-                         OrderSkipListener orderSkipListener,
-                         SkipAwareStepListener skipAwareStepListener) {
+                         OrderSkipListener orderSkipListener) {
 
         RetryPolicy retryPolicy = RetryPolicy.builder()
                 .maxRetries(3)
@@ -109,7 +114,7 @@ public class OrderReportJobConfig {
                                 Set.of(InvalidOrderException.class), 5);
 
         return new StepBuilder("orderReportStep", jobRepository)
-                .<OrderRecord, ReportRow>chunk(10)
+                .<OrderRecord, ReportRow>chunk(1000)
                 .reader(orderReader)
                 .processor(reportProcessor)
                 .writer(reportWriter)
@@ -117,7 +122,23 @@ public class OrderReportJobConfig {
                 .retryPolicy(retryPolicy)
                 .skipPolicy(skipPolicy)
                 .listener(orderSkipListener)
-                .listener(skipAwareStepListener)
+                .build();
+    }
+
+    @Bean
+    Step orderReportStep(JobRepository jobRepository,
+                         Partitioner orderRangePartitioner,
+                         Step orderReportWorkerStep,
+                         SkipAwareStepListener skipAwareListener) {
+        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("partition-");
+        executor.setConcurrencyLimit(4);
+
+        return new StepBuilder("orderReportStep", jobRepository)
+                .partitioner("orderReportWorkerStep", orderRangePartitioner)
+                .step(orderReportWorkerStep)
+                .gridSize(4)
+                .taskExecutor(executor)
+                .listener(skipAwareListener)
                 .build();
     }
 

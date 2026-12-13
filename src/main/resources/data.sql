@@ -72,3 +72,16 @@ GROUP BY
     be.start_time,
     be.end_time
 ORDER BY be.job_execution_id DESC;
+
+INSERT INTO orders (order_number, customer_name, order_date, status, quantity, unit_price)
+SELECT 'ORD-20261220-' || lpad(n::text, 6, '0'),
+       'Customer ' || (1 + n % 500),
+       DATE '2026-12-20',
+       CASE WHEN n % 10 = 0 THEN 'CANCELLED' WHEN n % 3 = 0 THEN 'SHIPPED' ELSE 'NEW' END,
+       1 + (n % 5),
+       ((5 + (n * 13) % 95) + 0.99)::numeric(10,2)
+FROM generate_series(1, 300000) AS n;
+
+INSERT INTO orders (order_number, customer_name, order_date, status, quantity, unit_price)
+SELECT replace(order_number, '20261220', '20261221'), customer_name, DATE '2026-12-21', status, quantity, unit_price
+FROM orders WHERE order_date = '2026-12-20';
